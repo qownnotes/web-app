@@ -1,9 +1,21 @@
 package main
 
 import (
+	"crypto/rand"
 	"encoding/json"
-	"log"
+	"sync/atomic"
+	"time"
 )
+
+const maxRoomConnections = 32
+
+var relayQueuedBytes atomic.Int64
+
+type pendingInsert struct {
+	sender    *connection
+	requestID string
+	expires   time.Time
+}
 
 type message struct {
 	data   []byte
@@ -24,6 +36,7 @@ type hub struct {
 
 	// Connection names keyed by connection pointer.
 	connectionNames map[*connection]string
+	pendingInserts  map[*connection]map[string]pendingInsert
 
 	// Inbound messages from the connections.
 	broadcast chan message
@@ -41,12 +54,7 @@ var h = hub{
 	unregister:      make(chan subscription),
 	rooms:           make(map[string]map[*connection]bool),
 	connectionNames: make(map[*connection]string),
-}
-
-// incomingMessage represents a parsed message from a client.
-type incomingMessage struct {
-	Command        string `json:"command"`
-	ConnectionName string `json:"connectionName"`
+	pendingInserts:  make(map[*connection]map[string]pendingInsert),
 }
 
 func (h *hub) run() {
@@ -58,87 +66,185 @@ func (h *hub) run() {
 				connections = make(map[*connection]bool)
 				h.rooms[s.room] = connections
 			}
-			h.rooms[s.room][s.conn] = true
-
-			log.Printf("Registered room: %s", s.room)
+			if len(connections) >= maxRoomConnections {
+				close(s.conn.send)
+				_ = s.conn.ws.Close()
+				continue
+			}
+			connections[s.conn] = true
 
 		case s := <-h.unregister:
-			connections := h.rooms[s.room]
-			if connections != nil {
-				if _, ok := connections[s.conn]; ok {
-					delete(connections, s.conn)
-					delete(h.connectionNames, s.conn)
-					close(s.conn.send)
-					if len(connections) == 0 {
-						delete(h.rooms, s.room)
-					}
-				}
-			}
+			h.remove(s.room, s.conn)
 		case m := <-h.broadcast:
-			// Check if this is a control command that the hub should handle directly
-			var msg incomingMessage
-			if err := json.Unmarshal(m.data, &msg); err == nil {
-				if msg.Command == "register" {
-					// Store the connection name for this sender
-					if msg.ConnectionName != "" {
-						h.connectionNames[m.sender] = msg.ConnectionName
-						log.Printf("Registered connection name '%s' in room %s", msg.ConnectionName, m.room)
-					}
-					// Don't relay register messages to other clients
-					continue
-				} else if msg.Command == "getConnectedDevices" {
-					// Collect names of all connections in the room
-					connections := h.rooms[m.room]
-					var names []string
-					for c := range connections {
-						if name, ok := h.connectionNames[c]; ok && name != "" {
-							names = append(names, name)
-						}
-					}
-
-					// Build response and send only to the requester
-					type devicesResponse struct {
-						Command string   `json:"command"`
-						Devices []string `json:"devices"`
-					}
-					resp := devicesResponse{Command: "connectedDevices", Devices: names}
-					if names == nil {
-						resp.Devices = []string{}
-					}
-					data, err := json.Marshal(resp)
-					if err == nil {
-						select {
-						case m.sender.send <- data:
-						default:
-							close(m.sender.send)
-							delete(connections, m.sender)
-						}
-					}
-					continue
-				}
-			}
-
-			sendMessage(m)
+			h.handleMessage(m)
 		}
 	}
 }
 
-func sendMessage(m message) {
-	connections := h.rooms[m.room]
-	for c := range connections {
-		// Don't send sender the message back
-		if c == m.sender {
-			continue
-		}
+func (h *hub) remove(room string, c *connection) {
+	connections := h.rooms[room]
+	if !connections[c] {
+		return
+	}
+	delete(connections, c)
+	delete(h.connectionNames, c)
+	delete(h.pendingInserts, c)
+	close(c.send)
+	_ = c.ws.Close()
+	if len(connections) == 0 {
+		delete(h.rooms, room)
+	}
+}
 
-		select {
-		case c.send <- m.data:
-		default:
-			close(c.send)
-			delete(connections, c)
-			if len(connections) == 0 {
-				delete(h.rooms, m.room)
+func (h *hub) handleMessage(m message) {
+	connections := h.rooms[m.room]
+	if !connections[m.sender] {
+		return
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(m.data, &fields); err != nil {
+		// Older desktops send a text heartbeat. WebSocket pings handle liveness.
+		return
+	}
+	var command string
+	if err := json.Unmarshal(fields["command"], &command); err != nil {
+		return
+	}
+	switch command {
+	case "register":
+		var name string
+		if err := json.Unmarshal(fields["connectionName"], &name); err == nil && len(name) <= 256 {
+			h.connectionNames[m.sender] = name
+		}
+	case "getConnectedDevices":
+		names := make([]string, 0, len(connections))
+		for c := range connections {
+			if name := h.connectionNames[c]; name != "" {
+				names = append(names, name)
+			}
+		}
+		response := struct {
+			Command string   `json:"command"`
+			Devices []string `json:"devices"`
+		}{Command: "connectedDevices", Devices: names}
+		data, err := json.Marshal(response)
+		if err == nil {
+			h.send(m.room, m.sender, data)
+		}
+	case "insertFile":
+		h.forwardInsert(m, fields)
+	case "confirmInsert":
+		if !m.sender.browser {
+			h.confirmInsert(m, fields)
+		}
+	case "insertIntoClipboard":
+		if m.sender.browser {
+			return
+		}
+		// Canonicalize objects so all clients see the command inspected above.
+		data, err := json.Marshal(fields)
+		if err != nil || len(data) > maxMessageSize {
+			return
+		}
+		for c := range connections {
+			if c != m.sender && !c.browser {
+				h.send(m.room, c, data)
 			}
 		}
 	}
+}
+
+func (h *hub) outstandingInserts(room string, c *connection) map[string]pendingInsert {
+	pending := h.pendingInserts[c]
+	now := time.Now()
+	for id, insert := range pending {
+		if !h.rooms[room][insert.sender] || !now.Before(insert.expires) {
+			delete(pending, id)
+		}
+	}
+	return pending
+}
+
+func (h *hub) forwardInsert(m message, fields map[string]json.RawMessage) {
+	var requestID string
+	if err := json.Unmarshal(fields["transferId"], &requestID); err != nil || len(requestID) > 64 {
+		requestID = ""
+	}
+	id := rand.Text()
+	fields["transferId"], _ = json.Marshal(id)
+	data, err := json.Marshal(fields)
+	if err != nil || len(data) > maxMessageSize {
+		return
+	}
+	expires := time.Now().Add(2 * time.Minute)
+	for c := range h.rooms[m.room] {
+		if c == m.sender || c.browser {
+			continue
+		}
+		pending := h.outstandingInserts(m.room, c)
+		if len(pending) >= 8 || !h.send(m.room, c, data) {
+			continue
+		}
+		if pending == nil {
+			pending = make(map[string]pendingInsert)
+			h.pendingInserts[c] = pending
+		}
+		pending[id] = pendingInsert{m.sender, requestID, expires}
+	}
+}
+
+func (h *hub) confirmInsert(m message, fields map[string]json.RawMessage) {
+	pending := h.outstandingInserts(m.room, m.sender)
+	var id string
+	if err := json.Unmarshal(fields["transferId"], &id); err != nil && len(pending) == 1 {
+		// Older desktops send a receipt without an ID or a result.
+		for onlyID := range pending {
+			id = onlyID
+		}
+	}
+	insert, ok := pending[id]
+	if !ok {
+		return
+	}
+	delete(pending, id)
+	response := struct {
+		Command    string `json:"command"`
+		TransferID string `json:"transferId"`
+		Inserted   *bool  `json:"inserted,omitempty"`
+	}{Command: "confirmInsert", TransferID: insert.requestID}
+	if _, hasID := fields["transferId"]; hasID {
+		if err := json.Unmarshal(fields["inserted"], &response.Inserted); err != nil {
+			return
+		}
+	}
+	if data, err := json.Marshal(response); err == nil {
+		h.send(m.room, insert.sender, data)
+	}
+}
+
+func (h *hub) send(room string, c *connection, data []byte) bool {
+	size := int64(len(data))
+	if c.queuedBytes.Load()+size > maxQueuedBytes {
+		h.remove(room, c)
+		return false
+	}
+	if relayQueuedBytes.Load()+size > 128*1024*1024 {
+		return false
+	}
+	c.queuedBytes.Add(size)
+	relayQueuedBytes.Add(size)
+	select {
+	case c.send <- data:
+		return true
+	default:
+		releaseMessage(c, data)
+		h.remove(room, c)
+		return false
+	}
+}
+
+func releaseMessage(c *connection, data []byte) {
+	size := int64(len(data))
+	c.queuedBytes.Add(-size)
+	relayQueuedBytes.Add(-size)
 }

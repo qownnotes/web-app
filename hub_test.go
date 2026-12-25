@@ -1,0 +1,116 @@
+package main
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+var startTestHub sync.Once
+
+func TestDesktopImageTransfer(t *testing.T) {
+	startTestHub.Do(func() { go h.run() })
+	server := httptest.NewServer(newRouter())
+	defer server.Close()
+
+	for _, mode := range []string{"legacy", "updated"} {
+		t.Run(mode, func(t *testing.T) {
+			room := "testRoom" + mode
+			desktop := dialSocket(t, server.URL, "/ws/"+room, "")
+			sendJSON(
+				t,
+				desktop,
+				map[string]string{"command": "register", "connectionName": "Desktop"},
+			)
+			sendJSON(t, desktop, map[string]string{"command": "getConnectedDevices"})
+			var devices struct {
+				Command string
+				Devices []string
+			}
+			readJSON(t, desktop, &devices)
+			if devices.Command != "connectedDevices" ||
+				!slices.Equal(devices.Devices, []string{"Desktop"}) {
+				t.Fatalf("unexpected device list: %+v", devices)
+			}
+
+			browser := dialSocket(t, server.URL, "/ws", server.URL)
+			sendJSON(t, browser, map[string]string{"token": room})
+			sendJSON(t, browser, map[string]string{
+				"command": "insertFile", "transferId": "browser-request", "file": "data:image/png;base64,AA==",
+			})
+			var upload struct {
+				Command    string
+				TransferID string
+				File       string
+			}
+			readJSON(t, desktop, &upload)
+			if upload.Command != "insertFile" || upload.TransferID == "" ||
+				upload.File != "data:image/png;base64,AA==" {
+				t.Fatalf("unexpected upload: %+v", upload)
+			}
+
+			reply := map[string]any{"command": "confirmInsert"}
+			if mode == "updated" {
+				reply["transferId"] = upload.TransferID
+				reply["inserted"] = true
+			}
+			sendJSON(t, desktop, reply)
+			var receipt struct {
+				Command    string
+				TransferID string
+				Inserted   *bool
+			}
+			readJSON(t, browser, &receipt)
+			if receipt.Command != "confirmInsert" || receipt.TransferID != "browser-request" {
+				t.Fatalf("unexpected receipt: %+v", receipt)
+			}
+			if (mode == "legacy" && receipt.Inserted != nil) ||
+				(mode == "updated" && (receipt.Inserted == nil || !*receipt.Inserted)) {
+				t.Fatalf("unexpected insert result: %v", receipt.Inserted)
+			}
+		})
+	}
+}
+
+func dialSocket(t *testing.T, server, path, origin string) *websocket.Conn {
+	t.Helper()
+	headers := make(http.Header)
+	if origin != "" {
+		headers.Set("Origin", origin)
+	}
+	socket, _, err := websocket.DefaultDialer.Dial(
+		"ws"+strings.TrimPrefix(server, "http")+path,
+		headers,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = socket.Close() })
+	return socket
+}
+
+func sendJSON(t *testing.T, socket *websocket.Conn, data any) {
+	t.Helper()
+	if err := socket.SetWriteDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := socket.WriteJSON(data); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readJSON(t *testing.T, socket *websocket.Conn, data any) {
+	t.Helper()
+	if err := socket.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := socket.ReadJSON(data); err != nil {
+		t.Fatal(err)
+	}
+}

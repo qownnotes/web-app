@@ -1,10 +1,12 @@
 package main
 
 import (
-	"log"
+	"encoding/json"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -22,39 +24,43 @@ const (
 
 	// 20MB maximum message size allowed from peer.
 	maxMessageSize = 20971520
+	maxQueuedBytes = 2 * maxMessageSize
 )
 
+var socketSlots = make(chan struct{}, 128)
+var roomTokenPattern = regexp.MustCompile(`^[0-9a-zA-Z]{1,128}$`)
+
 var upgrader = websocket.Upgrader{
-	ReadBufferSize:  1024,
-	WriteBufferSize: 1024,
-	CheckOrigin: func(r *http.Request) bool {
-		origin := r.Header["Origin"]
-
-		if len(origin) == 0 {
-			return true
-		}
-
-		u, err := url.Parse(origin[0])
-		if err != nil {
-			return false
-		}
-
-		// Allow development from other localhost connections
-		if strings.Contains(u.Host, "localhost:") {
-			return true
-		}
-
-		return strings.ToLower(u.Host) == strings.ToLower(r.Host)
-	},
+	ReadBufferSize:   1024,
+	WriteBufferSize:  1024,
+	HandshakeTimeout: writeWait,
+	CheckOrigin:      checkOrigin,
 }
 
-// connection is an middleman between the websocket connection and the hub.
+func checkOrigin(r *http.Request) bool {
+	origins := r.Header.Values("Origin")
+	if len(origins) == 0 {
+		// Native desktop clients do not send an Origin header.
+		return true
+	}
+	if len(origins) != 1 {
+		return false
+	}
+	origin, err := url.Parse(origins[0])
+	return err == nil && (origin.Scheme == "http" || origin.Scheme == "https") &&
+		origin.User == nil && origin.Path == "" && origin.RawQuery == "" &&
+		origin.Fragment == "" && strings.EqualFold(origin.Host, r.Host)
+}
+
+// connection is a middleman between the websocket connection and the hub.
 type connection struct {
 	// The websocket connection.
-	ws *websocket.Conn
+	ws      *websocket.Conn
+	browser bool
 
 	// Buffered channel of outbound messages.
-	send chan []byte
+	send        chan []byte
+	queuedBytes atomic.Int64
 }
 
 // readPump pumps messages from the websocket connection to the hub.
@@ -62,32 +68,42 @@ func (s subscription) readPump() {
 	c := s.conn
 	defer func() {
 		h.unregister <- s
-		c.ws.Close()
+		_ = c.ws.Close()
+		<-socketSlots
 	}()
 	c.ws.SetReadLimit(maxMessageSize)
-	c.ws.SetReadDeadline(time.Now().Add(pongWait))
-	c.ws.SetPongHandler(func(string) error { c.ws.SetReadDeadline(time.Now().Add(pongWait)); return nil })
+	if err := c.ws.SetReadDeadline(time.Now().Add(pongWait)); err != nil {
+		return
+	}
+	c.ws.SetPongHandler(func(string) error {
+		return c.ws.SetReadDeadline(time.Now().Add(pongWait))
+	})
+	nextMessage := time.Now()
 	for {
-		_, msg, err := c.ws.ReadMessage()
+		messageType, msg, err := c.ws.ReadMessage()
 		if err != nil {
-			// log.Printf("other error: %v", err)
-			if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway) {
-				log.Printf("error: %v", err)
-			}
-			break
+			return
 		}
-		m := message{msg, s.room, c}
-
-		// log.Printf("Got message: %#v\n", m)
-		log.Printf("Got message in room %v", s.room)
-
-		h.broadcast <- m
+		now := time.Now()
+		// Allow short bursts while bounding sustained parsing and fan-out work.
+		if nextMessage.After(now.Add(time.Second)) {
+			return
+		}
+		if nextMessage.Before(now) {
+			nextMessage = now
+		}
+		nextMessage = nextMessage.Add(100 * time.Millisecond)
+		if messageType == websocket.TextMessage {
+			h.broadcast <- message{msg, s.room, c}
+		}
 	}
 }
 
 // write writes a message with the given message type and payload.
 func (c *connection) write(mt int, payload []byte) error {
-	c.ws.SetWriteDeadline(time.Now().Add(writeWait))
+	if err := c.ws.SetWriteDeadline(time.Now().Add(writeWait)); err != nil {
+		return err
+	}
 	return c.ws.WriteMessage(mt, payload)
 }
 
@@ -97,16 +113,21 @@ func (s *subscription) writePump() {
 	ticker := time.NewTicker(pingPeriod)
 	defer func() {
 		ticker.Stop()
-		c.ws.Close()
+		_ = c.ws.Close()
+		for message := range c.send {
+			releaseMessage(c, message)
+		}
 	}()
 	for {
 		select {
 		case message, ok := <-c.send:
 			if !ok {
-				c.write(websocket.CloseMessage, []byte{})
+				_ = c.write(websocket.CloseMessage, nil)
 				return
 			}
-			if err := c.write(websocket.TextMessage, message); err != nil {
+			err := c.write(websocket.TextMessage, message)
+			releaseMessage(c, message)
+			if err != nil {
 				return
 			}
 		case <-ticker.C:
@@ -119,13 +140,43 @@ func (s *subscription) writePump() {
 
 // serveWs handles websocket requests from the peer.
 func serveWs(w http.ResponseWriter, r *http.Request, room string) {
+	select {
+	case socketSlots <- struct{}{}:
+	default:
+		http.Error(w, "Too many WebSocket connections", http.StatusServiceUnavailable)
+		return
+	}
 	ws, err := upgrader.Upgrade(w, r, nil)
 
 	if err != nil {
-		log.Println(err)
+		<-socketSlots
 		return
 	}
-	c := &connection{send: make(chan []byte, 256), ws: ws}
+	if room == "" {
+		// Put the token in the first frame so it does not appear in request URLs.
+		ws.SetReadLimit(512)
+		if err := ws.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			_ = ws.Close()
+			<-socketSlots
+			return
+		}
+		messageType, data, err := ws.ReadMessage()
+		var auth struct {
+			Token string `json:"token"`
+		}
+		if err != nil || messageType != websocket.TextMessage ||
+			json.Unmarshal(data, &auth) != nil || !roomTokenPattern.MatchString(auth.Token) {
+			_ = ws.Close()
+			<-socketSlots
+			return
+		}
+		room = auth.Token
+	}
+	c := &connection{
+		send:    make(chan []byte, 8),
+		ws:      ws,
+		browser: len(r.Header.Values("Origin")) != 0,
+	}
 	s := subscription{c, room}
 	h.register <- s
 	go s.writePump()
