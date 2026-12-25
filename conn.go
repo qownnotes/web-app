@@ -29,6 +29,7 @@ const (
 
 var socketSlots = make(chan struct{}, 128)
 var roomTokenPattern = regexp.MustCompile(`^[0-9a-zA-Z]{1,128}$`)
+var clipboardTokenPattern = regexp.MustCompile(`^[0-9a-zA-Z]{32}$`)
 
 var upgrader = websocket.Upgrader{
 	ReadBufferSize:   1024,
@@ -55,8 +56,9 @@ func checkOrigin(r *http.Request) bool {
 // connection is a middleman between the websocket connection and the hub.
 type connection struct {
 	// The websocket connection.
-	ws      *websocket.Conn
-	browser bool
+	ws        *websocket.Conn
+	browser   bool
+	clipboard bool
 
 	// Buffered channel of outbound messages.
 	send        chan []byte
@@ -139,7 +141,12 @@ func (s *subscription) writePump() {
 }
 
 // serveWs handles websocket requests from the peer.
-func serveWs(w http.ResponseWriter, r *http.Request, room string) {
+func serveWs(w http.ResponseWriter, r *http.Request, room string, clipboard bool) {
+	browser := len(r.Header.Values("Origin")) != 0
+	if clipboard && browser {
+		http.Error(w, "Clipboard pairing requires a desktop client", http.StatusForbidden)
+		return
+	}
 	select {
 	case socketSlots <- struct{}{}:
 	default:
@@ -164,18 +171,26 @@ func serveWs(w http.ResponseWriter, r *http.Request, room string) {
 		var auth struct {
 			Token string `json:"token"`
 		}
+		tokenPattern := roomTokenPattern
+		if clipboard {
+			tokenPattern = clipboardTokenPattern
+		}
 		if err != nil || messageType != websocket.TextMessage ||
-			json.Unmarshal(data, &auth) != nil || !roomTokenPattern.MatchString(auth.Token) {
+			json.Unmarshal(data, &auth) != nil || !tokenPattern.MatchString(auth.Token) {
 			_ = ws.Close()
 			<-socketSlots
 			return
 		}
 		room = auth.Token
+		if clipboard {
+			room = "clipboard:" + room
+		}
 	}
 	c := &connection{
-		send:    make(chan []byte, 8),
-		ws:      ws,
-		browser: len(r.Header.Values("Origin")) != 0,
+		send:      make(chan []byte, 8),
+		ws:        ws,
+		browser:   browser,
+		clipboard: clipboard,
 	}
 	s := subscription{c, room}
 	h.register <- s

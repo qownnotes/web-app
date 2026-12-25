@@ -78,6 +78,55 @@ func TestDesktopImageTransfer(t *testing.T) {
 	}
 }
 
+func TestClipboardPair(t *testing.T) {
+	startTestHub.Do(func() { go h.run() })
+	server := httptest.NewServer(newRouter())
+	defer server.Close()
+
+	const token = "TestClipboardPairToken2026ABCDEF"
+	first := dialSocket(t, server.URL, "/ws/clipboard-pair", "")
+	sendJSON(t, first, map[string]string{"token": token})
+	checkClipboardReady(t, first, false)
+
+	second := dialSocket(t, server.URL, "/ws/clipboard-pair", "")
+	sendJSON(t, second, map[string]string{"token": token})
+	checkClipboardReady(t, first, true)
+	checkClipboardReady(t, second, true)
+
+	payload := map[string]string{
+		"command": "insertIntoClipboard", "mimeType": "text/plain", "content": "paired text",
+	}
+	sendJSON(t, first, payload)
+	var clipboard map[string]string
+	readJSON(t, second, &clipboard)
+	if clipboard["command"] != payload["command"] || clipboard["content"] != payload["content"] {
+		t.Fatalf("unexpected clipboard message: %+v", clipboard)
+	}
+	_ = second.Close()
+	checkClipboardReady(t, first, false)
+
+	// Photo rooms still list legacy desktops after clipboard pairing is enabled.
+	legacy := dialSocket(t, server.URL, "/ws/"+token, "")
+	sendJSON(t, legacy, map[string]string{"command": "getConnectedDevices"})
+	var devices struct{ Command string }
+	readJSON(t, legacy, &devices)
+	if devices.Command != "connectedDevices" {
+		t.Fatalf("unexpected legacy response: %+v", devices)
+	}
+}
+
+func checkClipboardReady(t *testing.T, socket *websocket.Conn, ready bool) {
+	t.Helper()
+	var status struct {
+		Command string
+		Ready   bool
+	}
+	readJSON(t, socket, &status)
+	if status.Command != "clipboardPairReady" || status.Ready != ready {
+		t.Fatalf("unexpected clipboard status: %+v", status)
+	}
+}
+
 func dialSocket(t *testing.T, server, path, origin string) *websocket.Conn {
 	t.Helper()
 	headers := make(http.Header)

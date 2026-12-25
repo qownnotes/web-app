@@ -31,13 +31,16 @@ func newRouter() *mux.Router {
 	r := mux.NewRouter()
 	// Handle websocket
 	// This handler needs to be first so that the PathPrefix isn't blocking it
+	r.HandleFunc("/ws/clipboard-pair", func(w http.ResponseWriter, r *http.Request) {
+		serveWs(w, r, "", true)
+	}).Methods(http.MethodGet)
 	r.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
-		serveWs(w, r, "")
+		serveWs(w, r, "", false)
 	}).Methods(http.MethodGet)
 	r.HandleFunc("/ws/{room:[0-9a-zA-Z]{1,128}}", func(w http.ResponseWriter, r *http.Request) {
 		vars := mux.Vars(r)
 		room := vars["room"]
-		serveWs(w, r, room)
+		serveWs(w, r, room, false)
 	}).Methods(http.MethodGet)
 
 	// Handle static files (web page)

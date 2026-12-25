@@ -66,12 +66,19 @@ func (h *hub) run() {
 				connections = make(map[*connection]bool)
 				h.rooms[s.room] = connections
 			}
-			if len(connections) >= maxRoomConnections {
+			limit := maxRoomConnections
+			if s.conn.clipboard {
+				limit = 2
+			}
+			if len(connections) >= limit {
 				close(s.conn.send)
 				_ = s.conn.ws.Close()
 				continue
 			}
 			connections[s.conn] = true
+			if s.conn.clipboard {
+				h.notifyClipboardPair(s.room)
+			}
 
 		case s := <-h.unregister:
 			h.remove(s.room, s.conn)
@@ -93,6 +100,19 @@ func (h *hub) remove(room string, c *connection) {
 	_ = c.ws.Close()
 	if len(connections) == 0 {
 		delete(h.rooms, room)
+	} else if c.clipboard {
+		h.notifyClipboardPair(room)
+	}
+}
+
+func (h *hub) notifyClipboardPair(room string) {
+	connections := h.rooms[room]
+	for c := range connections {
+		data := []byte(`{"command":"clipboardPairReady","ready":false}`)
+		if len(connections) == 2 {
+			data = []byte(`{"command":"clipboardPairReady","ready":true}`)
+		}
+		h.send(room, c, data)
 	}
 }
 
@@ -108,6 +128,20 @@ func (h *hub) handleMessage(m message) {
 	}
 	var command string
 	if err := json.Unmarshal(fields["command"], &command); err != nil {
+		return
+	}
+	if m.sender.clipboard {
+		if command == "insertIntoClipboard" && len(connections) == 2 {
+			// Canonicalize objects so clients see the command inspected above.
+			data, err := json.Marshal(fields)
+			if err == nil && len(data) <= maxMessageSize {
+				for c := range connections {
+					if c != m.sender {
+						h.send(m.room, c, data)
+					}
+				}
+			}
+		}
 		return
 	}
 	switch command {
@@ -136,20 +170,6 @@ func (h *hub) handleMessage(m message) {
 	case "confirmInsert":
 		if !m.sender.browser {
 			h.confirmInsert(m, fields)
-		}
-	case "insertIntoClipboard":
-		if m.sender.browser {
-			return
-		}
-		// Canonicalize objects so all clients see the command inspected above.
-		data, err := json.Marshal(fields)
-		if err != nil || len(data) > maxMessageSize {
-			return
-		}
-		for c := range connections {
-			if c != m.sender && !c.browser {
-				h.send(m.room, c, data)
-			}
 		}
 	}
 }
