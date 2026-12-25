@@ -115,6 +115,33 @@ func TestClipboardPair(t *testing.T) {
 	}
 }
 
+func TestPhotoRoomKeepsClipboardSeparate(t *testing.T) {
+	startTestHub.Do(func() { go h.run() })
+	server := httptest.NewServer(newRouter())
+	defer server.Close()
+
+	const room = "/ws/testPhotoRoom"
+	sender := dialSocket(t, server.URL, room, "")
+	receiver := dialSocket(t, server.URL, room, "")
+	deviceListRequest := map[string]string{"command": "getConnectedDevices"}
+	var response struct{ Command string }
+	sendJSON(t, receiver, deviceListRequest)
+	readJSON(t, receiver, &response)
+
+	sendJSON(t, sender, map[string]string{
+		"command": "insertIntoClipboard", "mimeType": "text/plain", "content": "example text",
+	})
+	// The response confirms the relay has already handled the preceding message.
+	sendJSON(t, sender, deviceListRequest)
+	readJSON(t, sender, &response)
+
+	sendJSON(t, receiver, deviceListRequest)
+	readJSON(t, receiver, &response)
+	if response.Command != "connectedDevices" {
+		t.Fatalf("unexpected photo room message: %+v", response)
+	}
+}
+
 func checkClipboardReady(t *testing.T, socket *websocket.Conn, ready bool) {
 	t.Helper()
 	var status struct {
