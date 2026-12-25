@@ -21,7 +21,8 @@ With the QOwnNotes Web App you are able to take photos from your smartphone and 
 just term
 ```
 
-You can now open a browser at <http://localhost:8080/>.
+Open <http://localhost:5173/> for the Vite development server. It proxies `/ws`
+to the relay at `localhost:8080`.
 
 ## Docker Compose
 
@@ -36,3 +37,17 @@ services:
     ports:
       - "8080:8080"
 ```
+
+### Public deployments
+
+Put the app behind an HTTPS reverse proxy that supports WebSocket upgrades and
+preserves the original `Host` header. Keep the Go listener private and use `wss://`
+in QOwnNotes desktop; plain `ws://` is for loopback development.
+
+The browser uses `/ws`. QOwnNotes desktop still uses `/ws/<token>` for compatibility
+with existing relays.
+Configure proxies and error monitoring to omit request paths for `/ws` and `/ws/*`.
+Replace any pairing token that may already be present in retained logs, using the
+desktop app's **Generate token** button. Anyone with a room token can join and
+receive transfers as a desktop peer; share it only with devices you trust.
+Update QOwnNotes desktop to get the incoming clipboard confirmation prompt.

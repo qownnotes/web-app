@@ -1,5 +1,16 @@
 # QOwnNotes Web App Changelog
 
+## Unreleased
+
+- Removed remote analytics and stopped logging pairing tokens, images, and relay payloads.
+  The web client now sends its pairing token after connecting instead of putting it in the URL.
+- Bounded relay connections, room membership, message rates, and outbound queues, and
+  fixed disconnect handling for slow WebSocket clients.
+- Restricted browser connections to the same origin and kept clipboard transfers between
+  desktop clients. Image receipts go back to the original sender and distinguish a successful
+  insert from a reply by an older desktop that cannot report the result.
+- Updated the Go toolchain and frontend dependencies for security fixes.
+
 ## 0.4.1
 
 - Prevented unavailable or blocked Matomo analytics from causing JavaScript
