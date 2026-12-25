@@ -1,5 +1,5 @@
 # Build go app
-FROM golang:alpine AS go
+FROM golang:1.26.12-alpine AS go
 COPY *.go /build/
 COPY *.mod /build/
 COPY *.sum /build/
