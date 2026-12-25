@@ -1,7 +1,10 @@
 import WebSocketService from "@/services/WebSocketService";
 
 class SendFilesService {
-  send(file, retry = 0) {
+  send(file, transferId, retry = 0, token = WebSocketService.readToken()) {
+    if (!token || token !== window.token) {
+      return;
+    }
     if (!window.ws) {
       WebSocketService.init();
     }
@@ -10,36 +13,33 @@ class SendFilesService {
       // try a maximum of 5 times to connect
       if (retry < 5) {
         setTimeout(() => {
-          this.send(file, retry++);
+          this.send(file, transferId, retry + 1, token);
         }, 1000);
       }
 
       return;
     }
 
-    // console.log("Send data...");
-    // console.log(file);
-    // window.ws.send("My data");
-
-    console.log("Send file", file);
-    // https://matomo.org/docs/event-tracking/
-    window._paq?.push(["trackEvent", "File", "SendFile", "Size", file.size]);
-    let reader = new FileReader();
+    const socket = window.ws;
+    const reader = new FileReader();
 
     reader.onerror = () => {
       console.error("Reader error", reader.error);
     };
 
     reader.onload = (e) => {
-      console.log(e.target.result);
+      if (window.ws !== socket || socket.readyState !== WebSocket.OPEN) {
+        return;
+      }
       const data = {
         command: "insertFile",
+        transferId,
         file: e.target.result,
         size: file.size,
         name: file.name,
       };
 
-      window.ws.send(JSON.stringify(data));
+      socket.send(JSON.stringify(data));
     };
 
     reader.readAsDataURL(file);

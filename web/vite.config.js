@@ -133,10 +133,6 @@ export default defineConfig({
           if (id.includes("node_modules/cropperjs")) {
             return "cropper-vendor";
           }
-          // Separate analytics
-          if (id.includes("node_modules/vue-matomo")) {
-            return "analytics-vendor";
-          }
           // Separate other node_modules
           if (id.includes("node_modules")) {
             return "vendor";
@@ -148,6 +144,9 @@ export default defineConfig({
     chunkSizeWarningLimit: 1600,
   },
   server: {
-    port: 8080,
+    port: 5173,
+    proxy: {
+      "/ws": { target: "ws://localhost:8080", ws: true },
+    },
   },
 });

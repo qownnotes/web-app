@@ -47,7 +47,7 @@ export default {
   data: () => ({
     token: WebSocketService.readToken(),
     connectionName: WebSocketService.readConnectionName(),
-    visibility: String,
+    visibility: true,
     qrCodeEnabled: false,
     rules: [
       (value) =>
@@ -57,18 +57,18 @@ export default {
         (value && value.length >= 10) ||
         "A minimum of 10 characters are required!",
       (value) => {
-        const pattern = /^[0-9a-zA-Z]+$/;
-        return pattern.test(value) || "Please only use numbers and characters!";
+        const pattern = /^[0-9a-zA-Z]{1,128}$/;
+        return (
+          pattern.test(value) || "Please use up to 128 letters and numbers!"
+        );
       },
     ],
   }),
   methods: {
     changeToken(value) {
-      console.debug(value);
       WebSocketService.updateToken(value);
     },
     changeConnectionName(value) {
-      console.debug("Connection name updated:", value);
       WebSocketService.updateConnectionName(value);
     },
     showQRCode() {
@@ -91,10 +91,8 @@ export default {
       }
     },
     onDecode(decodedString) {
-      console.debug("decodedString", decodedString);
-
-      if (decodedString.startsWith("qontoken://")) {
-        this.token = decodedString.slice(11, 100);
+      if (/^qontoken:\/\/[0-9a-zA-Z]{1,128}$/.test(decodedString)) {
+        this.token = decodedString.slice("qontoken://".length);
         this.changeToken(this.token);
         this.qrCodeEnabled = false;
       }

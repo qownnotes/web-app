@@ -29,18 +29,35 @@ export default {
     sending: false,
     allowSendButton: false,
     insertConfirmationTimeoutTimer: null,
+    transferId: null,
+    sendToken: null,
   }),
   methods: {
     sendFile() {
       this.sending = true;
+      this.sendToken = WebSocketService.readToken();
       const event = new CustomEvent("retrieve-image");
       window.dispatchEvent(event);
     },
   },
   mounted() {
-    window.addEventListener("insert-confirmed", () => {
+    window.addEventListener("insert-confirmed", ({ detail }) => {
+      if (!this.transferId || detail.transferId !== this.transferId) {
+        return;
+      }
       clearTimeout(this.insertConfirmationTimeoutTimer);
+      this.transferId = null;
       this.sending = false;
+      if (detail.inserted !== true) {
+        window.dispatchEvent(
+          new CustomEvent("warning", {
+            detail:
+              detail.inserted === false
+                ? "The receiving device did not insert the image."
+                : "The receiving device replied but could not report whether it inserted the image.",
+          }),
+        );
+      }
     });
 
     window.addEventListener("image-loaded", () => {
@@ -52,10 +69,16 @@ export default {
     });
 
     window.addEventListener("send-retrieved-file", () => {
-      SendService.send(window.file);
+      if (this.sendToken !== WebSocketService.readToken()) {
+        this.sending = false;
+        return;
+      }
+      this.transferId = crypto.randomUUID();
+      SendService.send(window.file, this.transferId, 0, this.sendToken);
 
       this.insertConfirmationTimeoutTimer = setTimeout(() => {
         this.sending = false;
+        this.transferId = null;
         const event = new CustomEvent("warning", {
           detail:
             "We did not get a file insert confirmation after 15sec. " +

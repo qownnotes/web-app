@@ -2,27 +2,33 @@ class WebSocketService {
   init() {
     this.readToken();
 
-    if (window.token === "") {
+    this.close();
+    if (!/^[0-9a-zA-Z]{1,128}$/.test(window.token)) {
       return;
     }
 
-    this.close();
+    const token = window.token;
+    const url = new URL("/ws", window.location.href);
+    if (url.protocol === "https:") {
+      url.protocol = "wss:";
+    } else if (
+      url.protocol === "http:" &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+    ) {
+      url.protocol = "ws:";
+    } else {
+      return;
+    }
 
-    // Use localhost directly for development to be able to start
-    // a different webserver for the web application
-    const url =
-      document.location.protocol === "http:"
-        ? "ws://localhost:8080/ws/" + window.token
-        : "wss://" + document.location.host + "/ws/" + window.token;
-    console.log("Connecting to socket " + url);
-
-    window.ws = new WebSocket(url);
-    window.ws.onopen = () => {
-      console.log("Connected to socket " + url);
-
-      // Send registration with connection name so other devices can identify this client
+    const socket = new WebSocket(url);
+    window.ws = socket;
+    socket.onopen = () => {
+      if (window.ws !== socket) {
+        return;
+      }
+      socket.send(JSON.stringify({ token }));
       const connectionName = this.readConnectionName() || "QOwnNotes Web App";
-      window.ws.send(
+      socket.send(
         JSON.stringify({
           command: "register",
           connectionName: connectionName,
@@ -30,27 +36,26 @@ class WebSocketService {
       );
     };
 
-    window.ws.onclose = () => {
-      console.log("Connection to socket " + url + " closed");
-      delete window.ws;
+    socket.onclose = () => {
+      if (window.ws === socket) {
+        delete window.ws;
+      }
     };
 
-    window.ws.onerror = (e) => {
-      console.error(e.msg);
-    };
+    socket.onmessage = (e) => {
+      if (window.ws !== socket) {
+        return;
+      }
+      let m;
+      try {
+        m = JSON.parse(e.data);
+      } catch {
+        return;
+      }
 
-    window.ws.onmessage = (e) => {
-      const m = JSON.parse(e.data);
-      console.log("Received message", m);
-
-      switch (m.command) {
-        case "showWarning": {
-          // Suppress the multiple-devices warning; connected devices are shown in the UI instead
-          console.debug("Suppressed server warning:", m.msg);
-          break;
-        }
+      switch (m?.command) {
         case "confirmInsert": {
-          const event = new CustomEvent("insert-confirmed");
+          const event = new CustomEvent("insert-confirmed", { detail: m });
           window.dispatchEvent(event);
           break;
         }
@@ -77,7 +82,7 @@ class WebSocketService {
   }
 
   updateToken(token) {
-    token = token.trim();
+    token = (token || "").trim();
 
     if (window.token === token) {
       return;
@@ -85,8 +90,6 @@ class WebSocketService {
 
     window.localStorage.setItem("token", token);
     window.token = token;
-    window._paq?.push(["trackEvent", "Config", "UpdateToken"]);
-
     this.init();
   }
 
