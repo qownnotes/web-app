@@ -7,8 +7,9 @@
 - Bounded relay connections, room membership, message rates, and outbound queues, and
   fixed disconnect handling for slow WebSocket clients.
 - Restricted browser connections to the same origin and kept clipboard transfers between
-  desktop clients. Image receipts go back to the original sender and distinguish a successful
-  insert from a reply by an older desktop that cannot report the result.
+  two desktops with a separate clipboard pairing token. Existing desktop photo connections
+  still work. Image receipts go back to the original sender and distinguish a successful insert
+  from a reply by an older desktop that cannot report the result.
 - Updated the Go toolchain and frontend dependencies for security fixes.
 
 ## 0.4.1

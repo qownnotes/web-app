@@ -48,6 +48,14 @@ The browser uses `/ws`. QOwnNotes desktop still uses `/ws/<token>` for compatibi
 with existing relays.
 Configure proxies and error monitoring to omit request paths for `/ws` and `/ws/*`.
 Replace any pairing token that may already be present in retained logs, using the
-desktop app's **Generate token** button. Anyone with a room token can join and
-receive transfers as a desktop peer; share it only with devices you trust.
-Update QOwnNotes desktop to get the incoming clipboard confirmation prompt.
+desktop app's **Generate token** button. Anyone with a photo room token can join
+that room; share it only with devices you trust.
+
+### Clipboard pairing
+
+Clipboard transfers use a separate connection and token. On an updated QOwnNotes
+desktop, open **Settings → Web application → Clipboard pairing**, generate a token,
+and copy it to exactly one other updated desktop using the same relay. Leave the
+field empty to disable clipboard transfers. The receiving desktop asks before
+replacing its clipboard. Older desktops can still receive photos, but cannot
+send or receive clipboard transfers through the updated relay.
