@@ -19,9 +19,10 @@ jobs:
         run: nix profile add github:NixOS/nixpkgs/23bf3288d87fd6d46b0f2ef6e7050b770839f5d6#devenv
       - name: 🧰 Checkout code
         uses: actions/checkout@v5
+      # The build runs on a clean checkout before frontend lint dependencies are installed.
       - name: 🚧 Build go backend
-        run: devenv shell just build
+        run: devenv shell --option git-hooks.enable:bool false -- just build
       - name: 🌐 Build web app
-        run: devenv shell just build-web
+        run: devenv shell --option git-hooks.enable:bool false -- just build-web
 #    - name: Test
 #      run: go test -v ./...
