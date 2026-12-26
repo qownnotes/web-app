@@ -42,7 +42,9 @@ func TestDesktopImageTransfer(t *testing.T) {
 			browser := dialSocket(t, server.URL, "/ws", server.URL)
 			sendJSON(t, browser, map[string]string{"token": room})
 			sendJSON(t, browser, map[string]string{
-				"command": "insertFile", "transferId": "browser-request", "file": "data:image/png;base64,AA==",
+				"command":    "insertFile",
+				"transferId": "browser-request",
+				"file":       "data:image/png;base64,AA==",
 			})
 			var upload struct {
 				Command    string
