@@ -1,15 +1,17 @@
 # QOwnNotes Web App Changelog
 
-## Unreleased
+## 0.5.0
 
 - Removed remote analytics and stopped logging pairing tokens, images, and relay payloads.
   The web client now sends its pairing token after connecting instead of putting it in the URL.
 - Bounded relay connections, room membership, message rates, and outbound queues, and
   fixed disconnect handling for slow WebSocket clients.
-- Restricted browser connections to the same origin and kept clipboard transfers between
-  two desktops with a separate clipboard pairing token. Existing desktop photo connections
-  still work. Image receipts go back to the original sender and distinguish a successful insert
-  from a reply by an older desktop that cannot report the result.
+- Clipboard transfers now require two updated QOwnNotes desktops and a separate clipboard
+  pairing token. Older desktops can still connect and receive photos, but their clipboard
+  messages are no longer delivered.
+- Restricted browser connections to the same origin. Image receipts go back to the
+  original sender and distinguish a successful insert from a reply by an older desktop
+  that cannot report the result.
 - Updated the Go toolchain and frontend dependencies for security fixes.
 
 ## 0.4.1
